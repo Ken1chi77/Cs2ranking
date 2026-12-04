@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CS2 Ranking</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+  <!-- Tela de login / cadastro -->
+  <main id="auth" class="auth hidden">
+    <div class="auth-card">
+      <div class="brand big"><span class="brand-mark">CS2</span> Ranking</div>
+      <p class="muted">Ranking, partidas e times equilibrados para o seu grupo de amigos.</p>
+
+      <div class="tabs small" id="auth-tabs">
+        <button class="tab active" data-mode="login">Entrar</button>
+        <button class="tab" data-mode="register">Criar conta</button>
+      </div>
+
+      <form id="auth-form" autocomplete="on">
+        <label>Usuário
+          <input name="username" required minlength="3" maxlength="20" autocomplete="username">
+        </label>
+        <label>Senha
+          <input name="password" type="password" required minlength="6" autocomplete="current-password">
+        </label>
+        <p class="form-error" id="auth-error" role="alert"></p>
+        <button class="btn primary wide" type="submit" id="auth-submit">Entrar</button>
+      </form>
+    </div>
+  </main>
+
+  <!-- Aplicação -->
+  <div id="app" class="hidden">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">CS2</span> Ranking</div>
+      <nav class="tabs" id="nav">
+        <button class="tab" data-view="ranking">Ranking</button>
+        <button class="tab" data-view="matches">Partidas</button>
+        <button class="tab" data-view="teams">Sortear times</button>
+        <button class="tab" data-view="veto">Veto de mapas</button>
+        <button class="tab" data-view="players">Jogadores</button>
+      </nav>
+      <div class="user">
+        <span id="username" class="muted"></span>
+        <button class="btn ghost" id="logout">Sair</button>
+      </div>
+    </header>
+
+    <main id="view" class="container"></main>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

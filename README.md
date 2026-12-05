@@ -32,6 +32,9 @@ Abra http://127.0.0.1:5000 no navegador.
 4. **Ranking**: tabela automática com vitórias, derrotas, % de vitórias, K/D e uma **nota de 0 a 100**.
 5. **Sortear times**: escolhe 2 a 10 jogadores e monta dois times equilibrados pela nota.
 6. **Veto de mapas**: simula o ban de mapas (melhor de 1) entre dois times e leva o mapa para o registro da partida.
+7. **Temporadas**: o ranking é calculado por temporada. Ao clicar em "Nova temporada", a atual é encerrada,
+   o pódio vai para o Hall da fama e a nova começa zerada (as partidas antigas continuam no histórico).
+   Dá para ver temporadas anteriores ou o ranking geral, com sequência de vitórias e melhor mapa de cada jogador.
 
 ## Como funciona a nota
 
@@ -57,7 +60,9 @@ pega as de menor diferença de nota e sorteia entre as quase empatadas, então c
 | GET    | `/api/matches`       | Histórico (`?map=` e `?player_id=`) |
 | POST   | `/api/matches`       | Registrar partida                   |
 | DELETE | `/api/matches/<id>`  | Apagar partida                      |
-| GET    | `/api/ranking`       | Ranking ordenado pela nota          |
+| GET    | `/api/ranking`       | Ranking pela nota (`?season=` id ou `all`) |
+| GET    | `/api/seasons`       | Lista temporadas e pódios           |
+| POST   | `/api/seasons`       | Encerra a atual e inicia uma nova   |
 | POST   | `/api/balance`       | Sorteio de times equilibrados       |
 | GET    | `/api/maps`          | Pool de mapas                       |
 
@@ -72,3 +77,17 @@ static/app.js     lógica do frontend (chamadas à API, telas)
 ```
 
 A pool de mapas fica na constante `MAPS` em `app.py`.
+
+## Integração com o Leetify (opcional)
+
+Mostra Aim, Positioning, Utility e rank Premier de cada jogador no ranking.
+
+1. Crie uma chave em leetify.com (Public API Access).
+2. Crie um arquivo `.env` na raiz do projeto (ele já está no `.gitignore`):
+   ```
+   LEETIFY_KEY=sua_chave
+   ```
+3. Cadastre o SteamID64 de cada jogador na aba Jogadores.
+
+Os dados são buscados na hora e ficam só em cache de memória por até 8 horas (nunca no banco), conforme as
+[diretrizes do Leetify](https://leetify.com/blog/leetify-api-developer-guidelines). Sem a chave, a coluna some.

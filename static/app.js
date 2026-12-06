@@ -235,55 +235,166 @@ async function loadLeetify() {
   });
 }
 
-function statBox(label, value) {
-  return `<div class="stat-box"><span class="muted">${label}</span><b>${value}</b></div>`;
+/* ------------------------------------------------------ janela do jogador */
+const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const RING_LENGTH = 2 * Math.PI * 52; // circunferência do anel da nota (raio 52)
+
+// cores das faixas do Premier
+const PREMIER_TIERS = [
+  [30000, "#f5c94c"], [25000, "#ef5350"], [20000, "#e45bd2"],
+  [15000, "#9b6bff"], [10000, "#4b8bf5"], [5000, "#7fb7e6"], [0, "#9aa6b6"],
+];
+const premierColor = (r) => PREMIER_TIERS.find(([min]) => r >= min)[1];
+
+const tile = (label, value, cls = "") =>
+  `<div class="tile"><span class="tile-label">${label}</span><b class="tile-value ${cls}">${value}</b></div>`;
+
+// barra do Leetify: o número é o que a API devolve; a barra é só visual (escala 0-100)
+const meter = (label, v) => {
+  if (v == null) return "";
+  const pct = Math.max(0, Math.min(100, Number(v)));
+  return `<div class="meter">
+    <div class="meter-top"><span>${label}</span><b>${ltNum(v)}</b></div>
+    <div class="meter-track"><i style="--w:${pct}%"></i></div>
+  </div>`;
+};
+
+function leetifyBlock(d) {
+  if (!d) return `<p class="pm-note">Cadastre o SteamID64 deste jogador na aba Jogadores para ver os dados do Leetify.</p>`;
+  if (d.status === "not_found") return `<p class="pm-note">O Leetify ainda não tem dados deste jogador (perfil sem partidas processadas).</p>`;
+  if (d.status !== "ok") return `<p class="pm-note">Não foi possível buscar no Leetify agora. Tente de novo em alguns minutos.</p>`;
+
+  const faceit = d.faceit != null || d.faceit_elo != null
+    ? `<span class="chip"><i style="background:#ff5500"></i>Faceit ${d.faceit != null ? "nível " + esc(d.faceit) : ""}${d.faceit_elo != null ? " · " + esc(d.faceit_elo) + " elo" : ""}</span>`
+    : "";
+  const premier = d.premier != null
+    ? `<div class="premier" style="--pc:${premierColor(Number(d.premier))}"><span>Premier</span><b>${Number(d.premier).toLocaleString("en-US")}</b></div>`
+    : `<div class="premier none"><span>Premier</span><b>–</b></div>`;
+
+  return `
+    <div class="pm-lt-top">${premier}${faceit}</div>
+    <div class="meters">${meter("Aim", d.aim)}${meter("Positioning", d.positioning)}${meter("Utility", d.utility)}</div>
+    ${d.total_matches != null ? `<p class="pm-foot">Baseado em ${esc(d.total_matches)} partidas no Leetify</p>` : ""}
+    <p class="lt-credit-modal"><a href="https://leetify.com" target="_blank" rel="noopener">Data Provided by Leetify</a><span>·</span><a class="lt-link" href="${esc(d.url)}" target="_blank" rel="noopener">View on Leetify</a></p>`;
 }
+
+function countUp(el, to, ms = 900) {
+  if (REDUCED_MOTION) { el.textContent = to.toFixed(1); return; }
+  const t0 = performance.now();
+  const step = (t) => {
+    const k = Math.min(1, (t - t0) / ms);
+    el.textContent = (to * (1 - Math.pow(1 - k, 3))).toFixed(1);
+    if (k < 1 && el.isConnected) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+let lastFocus = null;
 
 function openPlayer(pid) {
   const p = (state.ranking || []).find((r) => String(r.id) === String(pid));
   if (!p) return;
-  const d = state.leetify && state.leetify.enabled ? state.leetify.players[pid] : null;
+  const ltOn = state.leetify && state.leetify.enabled;
+  const d = ltOn ? state.leetify.players[pid] : null;
 
-  let lt = "";
-  if (state.leetify && state.leetify.enabled) {
-    if (!d) lt = `<p class="muted">Cadastre o SteamID64 deste jogador na aba Jogadores para ver os dados do Leetify.</p>`;
-    else if (d.status === "not_found") lt = `<p class="muted">O Leetify ainda não tem dados deste jogador (perfil sem partidas processadas).</p>`;
-    else if (d.status !== "ok") lt = `<p class="muted">Não foi possível buscar no Leetify agora. Tente de novo em alguns minutos.</p>`;
-    else lt = `
-      <div class="stat-grid">
-        ${statBox("Aim", ltNum(d.aim))}${statBox("Positioning", ltNum(d.positioning))}${statBox("Utility", ltNum(d.utility))}
-        ${statBox("Clutch", ltNum(d.clutch, 2))}${statBox("Opening", ltNum(d.opening, 2))}
-        ${statBox("CT Leetify", ltNum(d.ct_leetify, 2))}${statBox("T Leetify", ltNum(d.t_leetify, 2))}
-        ${statBox("Leetify rating", ltNum(d.leetify, 2))}${statBox("Premier", d.premier ?? "–")}
-        ${statBox("Faceit", d.faceit ?? "–")}${statBox("Faceit Elo", d.faceit_elo ?? "–")}
-        ${statBox("Wingman", d.wingman ?? "–")}${statBox("Partidas no Leetify", d.total_matches ?? "–")}
-      </div>
-      <p class="lt-credit-modal"><a href="https://leetify.com" target="_blank" rel="noopener">Data Provided by Leetify</a> ·
-        <a class="lt-link" href="${esc(d.url)}" target="_blank" rel="noopener">View on Leetify</a></p>`;
-  }
+  // se já há uma janela (ou ela está fechando), troca na hora; o foco de origem continua sendo o link
+  const active = document.activeElement;
+  closePlayer(true);
+  if (!active || !active.closest || !active.closest("#player-modal")) lastFocus = active;
 
-  closePlayer();
+  const rating = Math.max(0, Math.min(100, Number(p.rating)));
+  const ringClass = rating >= 55 ? "good" : rating >= 45 ? "mid" : "low";
+  const played = p.matches > 0;
+  const initial = Array.from(p.nickname)[0].toUpperCase();
+  const medal = played && p.position <= 3 ? " p" + p.position : "";
+
+  const chips = [
+    played && p.streak >= 2 ? `<span class="chip"><i style="background:var(--good)"></i>${p.streak} vitórias seguidas</span>` : "",
+    p.best_map ? `<span class="chip"><i style="background:var(--accent)"></i>Melhor mapa: ${esc(p.best_map)} <b>${p.best_map_winrate}%</b></span>` : "",
+  ].join("");
+
   const el = document.createElement("div");
   el.className = "modal-backdrop";
   el.id = "player-modal";
   el.innerHTML = `
-    <div class="modal card" role="dialog" aria-modal="true">
-      <div class="modal-head"><h3>${esc(p.nickname)}</h3><button class="btn ghost small" id="modal-close">Fechar</button></div>
-      <h4 class="modal-sub">No grupo</h4>
-      <div class="stat-grid">
-        ${statBox("Nota", fmtNum(p.rating, 1))}${statBox("Partidas", p.matches)}${statBox("V / D", p.wins + " / " + p.losses)}
-        ${statBox("K/D", p.matches ? fmtNum(p.kd) : "–")}${statBox("Vitórias %", p.matches ? fmtNum(p.winrate, 0) + "%" : "–")}
-        ${statBox("Sequência", p.matches ? p.streak + "V" : "–")}${statBox("Melhor sequência", p.matches ? p.best_streak + "V" : "–")}
-        ${statBox("Melhor mapa", p.best_map ? esc(p.best_map) + " " + p.best_map_winrate + "%" : "–")}
-      </div>
-      ${state.leetify && state.leetify.enabled ? `<h4 class="modal-sub">Leetify</h4>${lt}` : ""}
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="pm-title">
+      <button class="modal-x" id="modal-close" aria-label="Fechar">&times;</button>
+
+      <header class="pm-head">
+        <div class="pm-avatar" aria-hidden="true">${esc(initial)}</div>
+        <div>
+          <h3 id="pm-title">${esc(p.nickname)}</h3>
+          <p class="pm-sub"><span class="pm-pos${medal}">#${p.position}</span> no ranking · ${p.matches} ${p.matches === 1 ? "partida" : "partidas"}</p>
+        </div>
+      </header>
+
+      <section class="pm-hero">
+        <div class="ring ${ringClass}" role="img" aria-label="Nota ${fmtNum(rating, 1)} de 100">
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="ring-track" cx="60" cy="60" r="52"/>
+            <circle class="ring-fill" cx="60" cy="60" r="52" style="--off:${(RING_LENGTH * (1 - rating / 100)).toFixed(2)}"/>
+          </svg>
+          <div class="ring-num"><b id="ring-value">0.0</b><span>Nota</span></div>
+        </div>
+        <div class="tiles">
+          ${tile("V / D", `<span class="good">${p.wins}</span> / <span class="bad">${p.losses}</span>`)}
+          ${tile("Vitórias", played ? fmtNum(p.winrate, 0) + "%" : "–")}
+          ${tile("K/D", played ? fmtNum(p.kd) : "–", played ? (p.kd >= 1 ? "good" : "bad") : "")}
+          ${tile("Assistências", played ? p.assists : "–")}
+        </div>
+      </section>
+
+      ${played ? "" : `<p class="pm-note">Ainda sem partidas neste período. A nota começa em 50.</p>`}
+      ${chips ? `<div class="chips">${chips}</div>` : ""}
+
+      ${ltOn ? `<section class="pm-section">
+        <h4><span class="lt-dot"></span>Leetify</h4>
+        ${leetifyBlock(d)}
+      </section>` : ""}
     </div>`;
+
   document.body.appendChild(el);
+  document.body.style.overflow = "hidden";
+
   el.addEventListener("click", (e) => { if (e.target === el) closePlayer(); });
-  $("#modal-close").addEventListener("click", closePlayer);
+  $("#modal-close", el).addEventListener("click", () => closePlayer());
+  el.addEventListener("keydown", trapFocus);
+
+  // dois frames: garante que o navegador pintou o estado inicial antes de animar
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    el.classList.add("in");
+    countUp($("#ring-value", el), rating);
+  }));
+  $("#modal-close", el).focus({ preventScroll: true });
 }
 
-function closePlayer() { const m = $("#player-modal"); if (m) m.remove(); }
+function trapFocus(e) {
+  if (e.key !== "Tab") return;
+  const items = $$("button, a[href]", $("#player-modal"));
+  if (!items.length) return;
+  const first = items[0], last = items[items.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+
+// remove a janela; só devolve o foco/destrava a rolagem se nenhuma outra janela tiver aberto no meio-tempo
+function removeModal(m, restoreFocus) {
+  if (!m.isConnected) return;
+  m.remove();
+  if ($("#player-modal")) return;
+  document.body.style.overflow = "";
+  if (restoreFocus && lastFocus && lastFocus.isConnected) lastFocus.focus({ preventScroll: true });
+}
+
+function closePlayer(instant = false) {
+  const m = $("#player-modal");
+  if (!m) return;
+  if (instant || REDUCED_MOTION) return removeModal(m, !instant);
+  if (m.classList.contains("out")) return;
+  m.classList.remove("in");
+  m.classList.add("out");
+  setTimeout(() => removeModal(m, true), 220);
+}
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePlayer(); });
 
 /* ------------------------------------------------------------- jogadores */

@@ -538,7 +538,8 @@ def leetify():
 
 LEETIFY_MATCH_URL = "https://api-public.cs-prod.leetify.com/v2/matches/"
 LEETIFY_MAX_MATCHES = 20
-_match_cache = {}   # id da partida -> (validade, lista de stats dos jogadores | None)
+# id da partida -> (validade, lista de stats dos jogadores | None)
+_match_cache = {}
 
 
 def _fetch_leetify_match(match_id):
@@ -577,11 +578,13 @@ def leetify_matches(player_id):
 
     recent = profile.get("recent", [])[:LEETIFY_MAX_MATCHES]
     with ThreadPoolExecutor(max_workers=5) as pool:
-        details = list(pool.map(lambda m: _fetch_leetify_match(m["id"]), recent))
+        details = list(
+            pool.map(lambda m: _fetch_leetify_match(m["id"]), recent))
 
     matches = []
     for m, stats in zip(recent, details):
-        mine = next((s for s in (stats or []) if str(s.get("steam64_id")) == steam_id), None)
+        mine = next((s for s in (stats or []) if str(
+            s.get("steam64_id")) == steam_id), None)
         matches.append({
             "map": m["map"], "date": m["date"], "outcome": m["outcome"], "score": m["score"],
             "rating": (mine or {}).get("leetify_rating", m["rating"]),

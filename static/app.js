@@ -106,10 +106,17 @@ $("#logout").addEventListener("click", async () => {
 /* ---------------------------------------------------------------- router */
 const views = { ranking: viewRanking, matches: viewMatches, teams: viewTeams, veto: viewVeto, players: viewPlayers };
 
+let enterToken = 0;
 function route() {
   const name = location.hash.replace("#", "") in views ? location.hash.replace("#", "") : "ranking";
   $$("#nav .tab").forEach((t) => t.classList.toggle("active", t.dataset.view === name));
-  Promise.resolve(views[name]()).catch((err) => toast(err.message, true));
+  // o atributo liga as animações de entrada só durante a troca de tela; depois sai,
+  // para que ações dentro da tela (banir mapa, filtrar...) não repitam a animação
+  const token = ++enterToken;
+  view().dataset.enter = "1";
+  Promise.resolve(views[name]())
+    .catch((err) => toast(err.message, true))
+    .finally(() => setTimeout(() => { if (token === enterToken) delete view().dataset.enter; }, 900));
 }
 window.addEventListener("hashchange", () => state.user && route());
 $$("#nav .tab").forEach((t) => t.addEventListener("click", () => (location.hash = t.dataset.view)));
@@ -118,6 +125,7 @@ const view = () => $("#view");
 
 /* --------------------------------------------------------------- ranking */
 const medal = ["", "🥇", "🥈", "🥉"];
+const ratingClass = (r) => (r >= 55 ? "hi" : r >= 45 ? "mid" : "lo");
 
 function podiumHtml(podium) {
   if (!podium.length) return '<span class="muted">Sem partidas nessa temporada.</span>';
@@ -147,17 +155,17 @@ async function viewRanking() {
   ].join("");
 
   const body = rows.length
-    ? `<div class="card table-wrap"><table>
+    ? `<div class="card table-wrap"><table class="rk-table">
         <thead><tr>
           <th>#</th><th class="left">Jogador</th><th>Nota</th><th>Partidas</th><th>V</th><th>D</th>
           <th>Vitórias %</th><th>K/D</th><th>Kills</th><th>Mortes</th><th>Assist.</th>
           <th>Sequência</th><th>Melhor mapa</th><th class="lt-col hidden">Leetify</th>
         </tr></thead><tbody>
-        ${rows.map((p) => `
-          <tr>
+        ${rows.map((p, i) => `
+          <tr class="rk-row ${p.position <= 3 && p.matches ? "top" + p.position : ""}" style="--i:${i}">
             <td class="pos ${p.position <= 3 && p.matches ? "p" + p.position : ""}">${p.position}</td>
             <td class="left nick"><a href="#" class="plink" data-pid="${p.id}">${esc(p.nickname)}</a></td>
-            <td><span class="rating">${fmtNum(p.rating, 1)}</span></td>
+            <td><span class="rating ${ratingClass(p.rating)}">${fmtNum(p.rating, 1)}</span></td>
             <td>${p.matches}</td>
             <td class="good">${p.wins}</td>
             <td class="bad">${p.losses}</td>
@@ -250,11 +258,11 @@ const tile = (label, value, cls = "") =>
   `<div class="tile"><span class="tile-label">${label}</span><b class="tile-value ${cls}">${value}</b></div>`;
 
 // barra do Leetify: o número é o que a API devolve; a barra é só visual (escala 0-100)
-const meter = (label, v) => {
+const meter = (label, v, shown, pctOverride) => {
   if (v == null) return "";
-  const pct = Math.max(0, Math.min(100, Number(v)));
+  const pct = Math.max(0, Math.min(100, pctOverride != null ? pctOverride : Number(v)));
   return `<div class="meter">
-    <div class="meter-top"><span>${label}</span><b>${ltNum(v)}</b></div>
+    <div class="meter-top"><span>${label}</span><b>${shown != null ? shown : ltNum(v)}</b></div>
     <div class="meter-track"><i style="--w:${pct}%"></i></div>
   </div>`;
 };
@@ -273,9 +281,33 @@ function leetifyBlock(d) {
 
   return `
     <div class="pm-lt-top">${premier}${faceit}</div>
-    <div class="meters">${meter("Aim", d.aim)}${meter("Positioning", d.positioning)}${meter("Utility", d.utility)}</div>
+    <div class="meters own" id="lt-stats"><p class="pm-note">Carregando partidas do Leetify…</p></div>
     ${d.total_matches != null ? `<p class="pm-foot">Baseado em ${esc(d.total_matches)} partidas no Leetify</p>` : ""}
     <p class="lt-credit-modal"><a href="https://leetify.com" target="_blank" rel="noopener">Data Provided by Leetify</a><span>·</span><a class="lt-link" href="${esc(d.url)}" target="_blank" rel="noopener">View on Leetify</a></p>`;
+}
+
+// K/D médio, kills totais e rating médio vindos das últimas partidas do Leetify
+async function loadLeetifyMatches(pid, root) {
+  const box = $("#lt-stats", root);
+  if (!box) return;
+  let r;
+  try { r = await api(`/api/leetify/${pid}/matches`); } catch { r = null; }
+  if (!box.isConnected) return; // a janela foi fechada ou trocada
+  if (!r || r.status !== "ok" || !r.n) {
+    box.innerHTML = `<p class="pm-note">Não foi possível carregar as partidas deste jogador agora.</p>`;
+    return;
+  }
+  const sign = (v) => (v > 0 ? "+" : "") + fmtNum(v, 2);
+  const pct = (v, lo, hi) => Math.max(0, Math.min(100, ((v - lo) / (hi - lo)) * 100));
+  const hasStats = r.n_stats > 0;
+  box.innerHTML = [
+    hasStats ? meter("K/D médio", r.avg_kd, fmtNum(r.avg_kd), pct(r.avg_kd, 0, 2)) : "",
+    hasStats ? meter("Kills totais", r.total_kills, r.total_kills, pct(r.total_kills / r.n_stats, 0, 30)) : "",
+    r.avg_rating != null ? meter("Rating médio", r.avg_rating, sign(r.avg_rating), pct(r.avg_rating, -10, 10)) : "",
+    `<p class="pm-foot">Média das últimas ${r.n} partidas no Leetify${hasStats && r.n_stats < r.n ? ` (kills e K/D de ${r.n_stats})` : ""}</p>`,
+  ].join("");
+  box.classList.add("pend"); // barras começam vazias e enchem no frame seguinte
+  requestAnimationFrame(() => requestAnimationFrame(() => box.classList.remove("pend")));
 }
 
 function countUp(el, to, ms = 900) {
@@ -365,6 +397,7 @@ function openPlayer(pid) {
     el.classList.add("in");
     countUp($("#ring-value", el), rating);
   }));
+  if (ltOn && d && d.status === "ok") loadLeetifyMatches(pid, el);
   $("#modal-close", el).focus({ preventScroll: true });
 }
 
@@ -420,7 +453,7 @@ async function viewPlayers() {
           <tr>
             <td class="left nick">${esc(p.nickname)}</td>
             <td>${p.matches}</td>
-            <td><span class="rating">${fmtNum(p.rating, 1)}</span></td>
+            <td><span class="rating ${ratingClass(p.rating)}">${fmtNum(p.rating, 1)}</span></td>
             <td class="left"><button class="btn small" data-steam="${p.id}" data-value="${esc(p.steam_id || "")}">${p.steam_id ? esc(p.steam_id) : "Adicionar"}</button></td>
             <td><button class="btn danger small" data-del="${p.id}" data-nick="${esc(p.nickname)}">Remover</button></td>
           </tr>`).join("")}
@@ -462,7 +495,7 @@ async function viewPlayers() {
 }
 
 /* --------------------------------------------------------------- partidas */
-function matchCard(m) {
+function matchCard(m, i = 0) {
   const aWins = m.score_a > m.score_b, bWins = m.score_b > m.score_a;
   const team = (t) => !m.players.some((p) => p.team === t)
     ? `<p class="muted" style="padding:10px 12px;font-size:14px">Adversários sem cadastro</p>`
@@ -472,7 +505,7 @@ function matchCard(m) {
         <tr><td class="nick">${esc(p.nickname)}</td><td>${p.kills}</td><td>${p.deaths}</td><td>${p.assists}</td></tr>`).join("")}
     </tbody></table>`;
   return `
-    <article class="match">
+    <article class="match ${aWins ? "win-a" : bWins ? "win-b" : "draw"}" style="--i:${i}">
       <div class="match-head">
         <span class="map-tag">${esc(m.map)}</span>
         <span class="score"><span class="a">${m.score_a}</span><span class="sep">x</span><span class="b">${m.score_b}</span></span>
@@ -646,15 +679,28 @@ async function viewTeams() {
 
   if (players.length < 2) return;
   const boxes = $$('.pick input');
-  const update = () => ($("#pick-count").textContent = `${boxes.filter((b) => b.checked).length} selecionados`);
+  const update = () => {
+    const n = boxes.filter((b) => b.checked).length;
+    const el = $("#pick-count");
+    el.textContent = `${n} selecionado${n === 1 ? "" : "s"}`;
+    el.className = "muted " + (n >= 2 && n <= 10 && n % 2 === 0 ? "ok" : n ? "warn" : "");
+  };
   boxes.forEach((b) => b.addEventListener("change", update));
 
   $("#draw").addEventListener("click", async () => {
     const ids = boxes.filter((b) => b.checked).map((b) => Number(b.value));
+    const btn = $("#draw");
+    const label = btn.textContent;
+    btn.disabled = true; btn.classList.add("is-busy"); btn.textContent = "Sorteando…";
     try {
-      const r = await api("/api/balance", { method: "POST", body: { player_ids: ids } });
+      // um respiro de 0,5 s dá suspense ao sorteio (sem animação, não espera)
+      const [r] = await Promise.all([
+        api("/api/balance", { method: "POST", body: { player_ids: ids } }),
+        new Promise((done) => setTimeout(done, REDUCED_MOTION ? 0 : 550)),
+      ]);
       renderTeams(r);
     } catch (err) { toast(err.message, true); }
+    finally { btn.disabled = false; btn.classList.remove("is-busy"); btn.textContent = label; }
   });
 }
 
@@ -662,7 +708,7 @@ function renderTeams(r) {
   const card = (key, label, t) => `
     <div class="team-card ${key}">
       <h3 class="${key}">${label}</h3>
-      <ul>${t.players.map((p) => `<li><span class="nick">${esc(p.nickname)}</span><span class="muted">${fmtNum(p.rating, 1)}</span></li>`).join("")}</ul>
+      <ul>${t.players.map((p, i) => `<li style="--i:${i}"><span class="nick">${esc(p.nickname)}</span><span class="muted">${fmtNum(p.rating, 1)}</span></li>`).join("")}</ul>
       <div class="team-total">Nota total: ${fmtNum(t.total, 1)}</div>
     </div>`;
   $("#teams-result").innerHTML = `
@@ -724,7 +770,7 @@ function renderVeto() {
         const ban = v.bans.find((b) => b.map === m);
         const picked = done && remaining[0] === m;
         const [c1, c2] = MAP_COLORS[m] || ["#556", "#223"];
-        return `<button class="map-card ${ban ? "banned" : ""} ${picked ? "picked" : ""}" data-map="${esc(m)}"
+        return `<button class="map-card ${ban ? "banned" : ""} ${ban && ban === v.bans[v.bans.length - 1] ? "just" : ""} ${picked ? "picked" : ""}" data-map="${esc(m)}"
                   style="--c1:${c1};--c2:${c2};--img:url('/maps/${m.toLowerCase()}.webp')" ${ban || done ? "disabled" : ""}>
                  <span>${esc(m)}</span>
                  ${ban ? `<span class="ban-x">BANIDO · ${name(ban.team)}</span>` : picked ? `<span class="ban-x">JOGAR AQUI</span>` : ""}

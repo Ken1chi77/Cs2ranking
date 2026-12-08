@@ -500,6 +500,12 @@ def _fetch_leetify(steam_id):
             "wingman": ranks.get("wingman"),
             "renown": ranks.get("renown"),
             "total_matches": data.get("total_matches"),
+            "recent": [
+                {"id": m.get("id"), "map": m.get("map_name"), "date": m.get("finished_at"),
+                 "outcome": m.get("outcome"), "score": m.get("score"),
+                 "rating": m.get("leetify_rating")}
+                for m in (data.get("recent_matches") or []) if m.get("id")
+            ],
         }
         ttl = LEETIFY_TTL_OK
     except urllib.error.HTTPError as exc:
@@ -528,6 +534,79 @@ def leetify():
         out[str(r["id"])] = {
             **res, "url": f"https://leetify.com/app/profile/{r['steam_id']}"}
     return jsonify({"enabled": True, "players": out})
+
+
+LEETIFY_MATCH_URL = "https://api-public.cs-prod.leetify.com/v2/matches/"
+LEETIFY_MAX_MATCHES = 20
+_match_cache = {}   # id da partida -> (validade, lista de stats dos jogadores | None)
+
+
+def _fetch_leetify_match(match_id):
+    """Detalhes de uma partida (stats de todos os jogadores). Vários amigos na mesma partida = 1 chamada."""
+    cached = _match_cache.get(match_id)
+    if cached and time.time() < cached[0]:
+        return cached[1]
+    req = urllib.request.Request(LEETIFY_MATCH_URL + urllib.parse.quote(match_id, safe=""),
+                                 headers={"_leetify_key": LEETIFY_KEY})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            stats = json.loads(resp.read()).get("stats") or []
+        ttl = LEETIFY_TTL_OK
+    except Exception:
+        stats, ttl = None, LEETIFY_TTL_MISS
+    _match_cache[match_id] = (time.time() + ttl, stats)
+    return stats
+
+
+@app.get("/api/leetify/<int:player_id>/matches")
+@login_required
+def leetify_matches(player_id):
+    """Resumo das últimas partidas do jogador no Leetify: K/D médio, kills totais e rating médio."""
+    if not LEETIFY_KEY:
+        return error("Leetify não está configurado.", 404)
+    row = get_db().execute(
+        "SELECT steam_id FROM players WHERE id = ? AND user_id = ?",
+        (player_id, session["user_id"]),
+    ).fetchone()
+    if not row or not row["steam_id"]:
+        return error("Jogador sem SteamID64.", 404)
+    steam_id = row["steam_id"]
+    profile = _fetch_leetify(steam_id)
+    if profile.get("status") != "ok":
+        return jsonify({"status": profile.get("status", "error")})
+
+    recent = profile.get("recent", [])[:LEETIFY_MAX_MATCHES]
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        details = list(pool.map(lambda m: _fetch_leetify_match(m["id"]), recent))
+
+    matches = []
+    for m, stats in zip(recent, details):
+        mine = next((s for s in (stats or []) if str(s.get("steam64_id")) == steam_id), None)
+        matches.append({
+            "map": m["map"], "date": m["date"], "outcome": m["outcome"], "score": m["score"],
+            "rating": (mine or {}).get("leetify_rating", m["rating"]),
+            "kills": mine.get("total_kills") if mine else None,
+            "deaths": mine.get("total_deaths") if mine else None,
+            "kd": mine.get("kd_ratio") if mine else None,
+        })
+
+    def mean(key):
+        vals = [x[key] for x in matches if x[key] is not None]
+        return (sum(vals) / len(vals)) if vals else None
+
+    ratings = [x["rating"] for x in matches if x["rating"] is not None]
+    # o Leetify devolve o rating da partida como fração (0.0788); no site aparece como +7.88
+    scale = 100 if ratings and all(abs(r) <= 1.5 for r in ratings) else 1
+    with_kills = [x for x in matches if x["kills"] is not None]
+    return jsonify({
+        "status": "ok",
+        "n": len(matches),
+        "n_stats": len(with_kills),
+        "avg_kd": round(mean("kd"), 2) if with_kills else None,
+        "total_kills": sum(x["kills"] for x in with_kills) if with_kills else None,
+        "avg_rating": round(mean("rating") * scale, 2) if ratings else None,
+        "matches": matches,
+    })
 
 
 # ------------------------------------------------------------ temporadas ----

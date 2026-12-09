@@ -426,20 +426,32 @@ def add_player():
 @app.put("/api/players/<int:player_id>")
 @login_required
 def update_player(player_id):
-    """Define (ou limpa, com valor vazio) o SteamID64 de um jogador."""
+    """Edita o nickname e/ou o SteamID64 (vazio = remover). Só muda o que vier no corpo."""
     data = request.get_json(silent=True) or {}
-    steam_id = (data.get("steam_id") or "").strip() or None
-    if steam_id and not valid_steam_id(steam_id):
-        return error("SteamID64 inválido (são 17 números e começa com 7656).")
     db = get_db()
-    cur = db.execute(
-        "UPDATE players SET steam_id = ? WHERE id = ? AND user_id = ?",
-        (steam_id, player_id, session["user_id"]),
-    )
-    db.commit()
-    if cur.rowcount == 0:
+    player = db.execute(
+        "SELECT * FROM players WHERE id = ? AND user_id = ?",
+        (player_id, session["user_id"]),
+    ).fetchone()
+    if not player:
         return error("Jogador não encontrado.", 404)
-    return jsonify({"ok": True, "steam_id": steam_id})
+
+    nickname, steam_id = player["nickname"], player["steam_id"]
+    if "nickname" in data:
+        nickname = (data.get("nickname") or "").strip()
+        if not (2 <= len(nickname) <= 20):
+            return error("O nickname deve ter de 2 a 20 caracteres.")
+    if "steam_id" in data:
+        steam_id = (data.get("steam_id") or "").strip() or None
+        if steam_id and not valid_steam_id(steam_id):
+            return error("SteamID64 inválido (são 17 números e começa com 7656).")
+    try:
+        db.execute("UPDATE players SET nickname = ?, steam_id = ? WHERE id = ?",
+                   (nickname, steam_id, player_id))
+        db.commit()
+    except sqlite3.IntegrityError:
+        return error("Já existe um jogador com esse nickname.", 409)
+    return jsonify({"ok": True, "nickname": nickname, "steam_id": steam_id})
 
 
 @app.delete("/api/players/<int:player_id>")
@@ -462,6 +474,43 @@ def delete_player(player_id):
     db.execute("DELETE FROM players WHERE id = ?", (player_id,))
     db.commit()
     return jsonify({"ok": True})
+
+
+@app.get("/api/players/<int:player_id>/history")
+@login_required
+def player_history(player_id):
+    """Nota do jogador depois de cada partida (mesma fórmula do ranking), em ordem de data."""
+    db, uid = get_db(), session["user_id"]
+    if not db.execute("SELECT 1 FROM players WHERE id = ? AND user_id = ?",
+                      (player_id, uid)).fetchone():
+        return error("Jogador não encontrado.", 404)
+    season_id = resolve_season(db, uid)
+    query = (
+        "SELECT m.id, m.map, m.played_at, m.score_a, m.score_b, mp.team, mp.kills, mp.deaths "
+        "FROM match_players mp JOIN matches m ON m.id = mp.match_id WHERE mp.player_id = ?"
+    )
+    params = [player_id]
+    if season_id is not None:
+        query += " AND m.season_id = ?"
+        params.append(season_id)
+    query += " ORDER BY m.played_at, m.id"
+
+    n = w = k = d = 0
+    points = []
+    for r in db.execute(query, params):
+        mine, theirs = ((r["score_a"], r["score_b"]) if r["team"] == "A"
+                        else (r["score_b"], r["score_a"]))
+        result = "win" if mine > theirs else "loss" if mine < theirs else "draw"
+        n += 1
+        w += result == "win"
+        k += r["kills"]
+        d += r["deaths"]
+        points.append({
+            "match_id": r["id"], "map": r["map"], "date": r["played_at"][:10],
+            "result": result, "kills": r["kills"], "deaths": r["deaths"],
+            "rating": rating(n, w, k, d),
+        })
+    return jsonify(points)
 
 
 # --------------------------------------------------------------- ranking ----
@@ -530,8 +579,15 @@ def _fetch_leetify(steam_id):
         }
         ttl = LEETIFY_TTL_OK
     except urllib.error.HTTPError as exc:
-        result = {"status": "not_found" if exc.code in (
-            404, 422) else "error", "code": exc.code}
+        if exc.code in (404, 422):
+            status = "not_found"        # perfil inexistente, privado ou sem partidas
+        elif exc.code in (401, 403):
+            status = "invalid_key"      # chave de API errada ou sem permissão
+        elif exc.code == 429:
+            status = "rate_limited"     # muitas consultas
+        else:
+            status = "error"
+        result = {"status": status, "code": exc.code}
     except Exception:
         result = {"status": "error"}
     _leetify_cache[steam_id] = (time.time() + ttl, result)
@@ -757,39 +813,35 @@ def list_matches():
     return jsonify(serialize_matches(db, rows))
 
 
-@app.post("/api/matches")
-@login_required
-def add_match():
-    data = request.get_json(silent=True) or {}
-    db = get_db()
-    uid = session["user_id"]
-
+def parse_match(db, uid, data):
+    """Valida os dados de uma partida (serve para criar e para editar).
+    Devolve (dados, None) se estiver tudo certo ou (None, resposta de erro)."""
     map_name = data.get("map")
     if map_name not in MAPS:
-        return error("Mapa inválido.")
+        return None, error("Mapa inválido.")
 
     score_a = to_int(data.get("score_a"), 0, 99)
     score_b = to_int(data.get("score_b"), 0, 99)
     if score_a is None or score_b is None:
-        return error("Placar inválido (use números de 0 a 99).")
+        return None, error("Placar inválido (use números de 0 a 99).")
 
     players = data.get("players")
     if not isinstance(players, list) or not players:
-        return error("Selecione os jogadores da partida.")
+        return None, error("Selecione os jogadores da partida.")
 
     seen, cleaned = set(), []
     for item in players:
         if not isinstance(item, dict):
-            return error("Dados de jogador inválidos.")
+            return None, error("Dados de jogador inválidos.")
         pid = to_int(item.get("player_id"), 1, 10**9)
         team = item.get("team")
         kills = to_int(item.get("kills", 0), 0, 200)
         deaths = to_int(item.get("deaths", 0), 0, 200)
         assists = to_int(item.get("assists", 0), 0, 200)
         if pid is None or team not in ("A", "B") or None in (kills, deaths, assists):
-            return error("Estatísticas inválidas (kills, mortes e assistências de 0 a 200).")
+            return None, error("Estatísticas inválidas (kills, mortes e assistências de 0 a 200).")
         if pid in seen:
-            return error("Jogador repetido na partida.")
+            return None, error("Jogador repetido na partida.")
         seen.add(pid)
         cleaned.append((pid, team, kills, deaths, assists))
 
@@ -803,31 +855,74 @@ def add_match():
         [uid, *seen],
     ).fetchone()[0]
     if owned != len(seen):
-        return error("Jogador inválido.")
+        return None, error("Jogador inválido.")
 
-    played_at = now_iso()
+    day = None
     date_str = (data.get("date") or "").strip()
     if date_str:
         try:
-            played_at = datetime.strptime(
-                date_str, "%Y-%m-%d").strftime("%Y-%m-%d 20:00:00")
+            day = datetime.strptime(date_str, "%Y-%m-%d").strftime("%Y-%m-%d")
         except ValueError:
-            return error("Data inválida.")
+            return None, error("Data inválida.")
 
+    return {"map": map_name, "score_a": score_a, "score_b": score_b,
+            "day": day, "players": cleaned}, None
+
+
+@app.post("/api/matches")
+@login_required
+def add_match():
+    db, uid = get_db(), session["user_id"]
+    m, err = parse_match(db, uid, request.get_json(silent=True) or {})
+    if err:
+        return err
+
+    played_at = f"{m['day']} 20:00:00" if m["day"] else now_iso()
     season = ensure_season(db, uid)
     cur = db.execute(
         "INSERT INTO matches (user_id, season_id, map, score_a, score_b, played_at) "
         "VALUES (?, ?, ?, ?, ?, ?)",
-        (uid, season["id"], map_name, score_a, score_b, played_at),
+        (uid, season["id"], m["map"], m["score_a"], m["score_b"], played_at),
     )
     match_id = cur.lastrowid
     db.executemany(
         "INSERT INTO match_players (match_id, player_id, team, kills, deaths, assists) "
         "VALUES (?, ?, ?, ?, ?, ?)",
-        [(match_id, *c) for c in cleaned],
+        [(match_id, *c) for c in m["players"]],
     )
     db.commit()
     return jsonify({"id": match_id}), 201
+
+
+@app.put("/api/matches/<int:match_id>")
+@login_required
+def edit_match(match_id):
+    """Corrige uma partida (mapa, placar, data, times e estatísticas). A temporada não muda."""
+    db, uid = get_db(), session["user_id"]
+    old = db.execute(
+        "SELECT * FROM matches WHERE id = ? AND user_id = ?", (match_id, uid)
+    ).fetchone()
+    if not old:
+        return error("Partida não encontrada.", 404)
+    m, err = parse_match(db, uid, request.get_json(silent=True) or {})
+    if err:
+        return err
+
+    played_at = old["played_at"]
+    if m["day"] and m["day"] != played_at[:10]:   # só mexe na data se ela realmente mudou
+        played_at = f"{m['day']} 20:00:00"
+    db.execute(
+        "UPDATE matches SET map = ?, score_a = ?, score_b = ?, played_at = ? WHERE id = ?",
+        (m["map"], m["score_a"], m["score_b"], played_at, match_id),
+    )
+    db.execute("DELETE FROM match_players WHERE match_id = ?", (match_id,))
+    db.executemany(
+        "INSERT INTO match_players (match_id, player_id, team, kills, deaths, assists) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        [(match_id, *c) for c in m["players"]],
+    )
+    db.commit()
+    return jsonify({"ok": True})
 
 
 @app.delete("/api/matches/<int:match_id>")

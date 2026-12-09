@@ -59,6 +59,91 @@ async function loadPlayers() {
   return state.players;
 }
 
+/* -------------------------------------------------------------- diálogos */
+// janela pequena e reutilizável; devolve uma Promise com o valor passado a finish()
+function dialog(html, setup) {
+  return new Promise((resolve) => {
+    const prev = document.activeElement;
+    const el = document.createElement("div");
+    el.className = "modal-backdrop dlg-backdrop";
+    el.innerHTML = `<div class="modal dlg" role="dialog" aria-modal="true">${html}</div>`;
+    document.body.appendChild(el);
+    document.body.style.overflow = "hidden";
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      el.classList.remove("in"); el.classList.add("out");
+      const remove = () => {
+        el.remove();
+        if (!$("#player-modal") && !$(".dlg-backdrop")) document.body.style.overflow = "";
+        if (prev && prev.isConnected) prev.focus({ preventScroll: true });
+        resolve(value);
+      };
+      REDUCED_MOTION ? remove() : setTimeout(remove, 200);
+    };
+    el.addEventListener("click", (e) => { if (e.target === el) finish(null); });
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.stopPropagation(); finish(null); return; }
+      if (e.key !== "Tab") return;
+      const items = $$("button, input, a[href]", el).filter((x) => !x.disabled);
+      if (!items.length) return;
+      const first = items[0], last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
+    setup(el, finish);
+    requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add("in")));
+  });
+}
+
+// "Tem certeza?" com visual do sistema (no lugar do confirm() do navegador)
+function confirmDialog({ title, message, ok = "Confirmar", danger = false }) {
+  return dialog(`
+    <h3 class="dlg-title">${esc(title)}</h3>
+    <p class="dlg-text">${esc(message)}</p>
+    <div class="dlg-actions">
+      <button type="button" class="btn ghost" data-act="no">Cancelar</button>
+      <button type="button" class="btn ${danger ? "danger-solid" : "primary"}" data-act="yes">${esc(ok)}</button>
+    </div>`, (el, finish) => {
+    $('[data-act="no"]', el).addEventListener("click", () => finish(false));
+    $('[data-act="yes"]', el).addEventListener("click", () => finish(true));
+    $('[data-act="no"]', el).focus();
+  }).then((v) => v === true);
+}
+
+// editar nickname e SteamID64 de um jogador; devolve true se salvou
+function playerDialog(p) {
+  return dialog(`
+    <h3 class="dlg-title">Editar jogador</h3>
+    <form class="dlg-form">
+      <label>Nickname
+        <input name="nickname" required minlength="2" maxlength="20" value="${esc(p.nickname)}">
+      </label>
+      <label>SteamID64 <span class="muted">(opcional, para o Leetify)</span>
+        <input name="steam_id" maxlength="17" pattern="7656[0-9]{13}" placeholder="76561198..." value="${esc(p.steam_id || "")}">
+      </label>
+      <p class="form-error" role="alert"></p>
+      <div class="dlg-actions">
+        <button type="button" class="btn ghost" data-act="no">Cancelar</button>
+        <button type="submit" class="btn primary">Salvar</button>
+      </div>
+    </form>`, (el, finish) => {
+    const form = $("form", el), err = $(".form-error", el);
+    $('[data-act="no"]', el).addEventListener("click", () => finish(false));
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = $('[type="submit"]', form);
+      btn.disabled = true; err.textContent = "";
+      try {
+        await api(`/api/players/${p.id}`, { method: "PUT", body: { nickname: form.nickname.value, steam_id: form.steam_id.value } });
+        finish(true);
+      } catch (ex) { err.textContent = ex.message; btn.disabled = false; }
+    });
+    form.nickname.focus(); form.nickname.select();
+  }).then((v) => v === true);
+}
+
 /* ------------------------------------------------------------------ auth */
 function showAuth() {
   state.user = null;
@@ -227,6 +312,16 @@ async function viewRanking() {
 // Mostra os números exatamente como a API do Leetify devolve (sem recalcular nem renomear).
 const ltNum = (v, d = 1) => (v == null ? "–" : Number(v).toFixed(d));
 
+// o que mostrar para cada motivo de falha do Leetify
+const LT_MSG = {
+  not_found: "O Leetify não encontrou este perfil. Confira o SteamID64 e se o jogador já entrou em leetify.com com a Steam (o perfil precisa ser público e ter partidas processadas).",
+  invalid_key: "O Leetify recusou a chave de API. Confira a LEETIFY_KEY no arquivo .env e reinicie o servidor.",
+  rate_limited: "O Leetify limitou as consultas por excesso de pedidos. Aguarde alguns minutos e tente de novo.",
+  error: "Não foi possível falar com o Leetify agora (sem internet ou serviço fora do ar). Tente de novo em alguns minutos.",
+};
+const ltMsg = (status) => LT_MSG[status] || LT_MSG.error;
+const LT_SHORT = { not_found: "sem dados", invalid_key: "chave inválida", rate_limited: "limite de uso", error: "indisponível" };
+
 async function loadLeetify() {
   let data;
   try { data = await api("/api/leetify"); } catch { return; }
@@ -237,8 +332,7 @@ async function loadLeetify() {
   $$("td.lt").forEach((td) => {
     const d = data.players[td.dataset.pid];
     if (!d) { td.innerHTML = '<span class="muted" title="Cadastre o SteamID64 na aba Jogadores">sem Steam ID</span>'; return; }
-    if (d.status === "not_found") { td.innerHTML = '<span class="muted" title="Perfil sem dados no Leetify">sem dados</span>'; return; }
-    if (d.status !== "ok") { td.innerHTML = '<span class="muted">indisponível</span>'; return; }
+    if (d.status !== "ok") { td.innerHTML = `<span class="muted" title="${esc(ltMsg(d.status))}">${LT_SHORT[d.status] || LT_SHORT.error}</span>`; return; }
     const lr = d.leetify == null ? null : (Math.abs(d.leetify) <= 1.5 ? d.leetify * 100 : d.leetify);
     td.innerHTML = lr == null ? `<span class="muted">–</span>`
       : `<b class="${lr >= 0 ? "good" : "bad"}">${lr > 0 ? "+" : ""}${lr.toFixed(2)}</b>${d.premier != null ? ` <span class="muted">· ${Number(d.premier).toLocaleString("en-US")}</span>` : ""}`;
@@ -271,8 +365,7 @@ const meter = (label, v, shown, pctOverride) => {
 
 function leetifyBlock(d) {
   if (!d) return `<p class="pm-note">Cadastre o SteamID64 deste jogador na aba Jogadores para ver os dados do Leetify.</p>`;
-  if (d.status === "not_found") return `<p class="pm-note">O Leetify ainda não tem dados deste jogador (perfil sem partidas processadas).</p>`;
-  if (d.status !== "ok") return `<p class="pm-note">Não foi possível buscar no Leetify agora. Tente de novo em alguns minutos.</p>`;
+  if (d.status !== "ok") return `<p class="pm-note lt-problem">${esc(ltMsg(d.status))}</p>`;
 
   const faceit = d.faceit != null || d.faceit_elo != null
     ? `<span class="chip"><i style="background:#ff5500"></i>Faceit ${d.faceit != null ? "nível " + esc(d.faceit) : ""}${d.faceit_elo != null ? " · " + esc(d.faceit_elo) + " elo" : ""}</span>`
@@ -296,7 +389,8 @@ async function loadLeetifyMatches(pid, root) {
   try { r = await api(`/api/leetify/${pid}/matches`); } catch { r = null; }
   if (!box.isConnected) return r; // a janela foi fechada ou trocada
   if (!r || r.status !== "ok" || !r.n) {
-    box.innerHTML = `<p class="pm-note">Não foi possível carregar as partidas deste jogador agora.</p>`;
+    const why = !r ? ltMsg("error") : r.status !== "ok" ? ltMsg(r.status) : "O Leetify não tem partidas recentes deste jogador.";
+    box.innerHTML = `<p class="pm-note lt-problem">${esc(why)}</p>`;
     return r;
   }
   const sign = (v) => (v > 0 ? "+" : "") + fmtNum(v, 2);
@@ -306,6 +400,7 @@ async function loadLeetifyMatches(pid, root) {
     hasStats ? meter("K/D médio", r.avg_kd, fmtNum(r.avg_kd), pct(r.avg_kd, 0, 2)) : "",
     hasStats ? meter("Kills totais", r.total_kills, r.total_kills, pct(r.total_kills / r.n_stats, 0, 30)) : "",
     r.avg_rating != null ? meter("Rating médio", r.avg_rating, sign(r.avg_rating), pct(r.avg_rating, -10, 10)) : "",
+    hasStats ? "" : `<p class="pm-note lt-problem">O Leetify devolveu a lista de partidas, mas não os detalhes (kills e mortes). Tente de novo mais tarde.</p>`,
     `<p class="pm-foot">Média das últimas ${r.n} partidas no Leetify${hasStats && r.n_stats < r.n ? ` (kills e K/D de ${r.n_stats})` : ""}</p>`,
   ].join("");
   box.classList.add("pend"); // barras começam vazias e enchem no frame seguinte
@@ -331,6 +426,10 @@ function wireModeSwitch(el, groupHero, pending, d) {
     $$("button", sw).forEach((x) => { const on = x === b; x.classList.toggle("on", on); x.setAttribute("aria-selected", on); });
     document.querySelectorAll("#pm-lt-chip").forEach((c) => c.remove());
     $("#pm-group", el)?.classList.toggle("is-off", mode !== "group");
+    $("#pm-chart", el)?.classList.toggle("is-off", mode !== "group");
+    // avisos e etiquetas que falam do grupo não aparecem na aba Leetify
+    $("#pm-empty", el)?.classList.toggle("is-off", mode !== "group");
+    $("#pm-gchips", el)?.classList.toggle("is-off", mode !== "group");
     $("#pm-lt", el)?.classList.toggle("is-off", mode !== "leetify");
     if (mode === "group") return show(groupHero);
     hero.classList.add("loading");
@@ -338,7 +437,8 @@ function wireModeSwitch(el, groupHero, pending, d) {
     hero.classList.remove("loading");
     if (mode !== "leetify" || !el.isConnected) return;
     if (!r || r.status !== "ok" || r.note == null) {
-      hero.innerHTML = `<p class="pm-note" style="grid-column:1/-1">O Leetify não devolveu partidas com kills e mortes para este jogador agora.</p>`;
+      const why = !r ? ltMsg("error") : r.status !== "ok" ? ltMsg(r.status) : "O Leetify não devolveu kills e mortes das partidas deste jogador agora.";
+      hero.innerHTML = `<p class="pm-note lt-problem" style="grid-column:1/-1">${esc(why)}</p>`;
       return;
     }
     show({ note: r.note, wins: r.wins, losses: r.losses, winrate: r.winrate, kd: r.kd, assists: r.assists, played: r.n > 0 });
@@ -349,6 +449,65 @@ function wireModeSwitch(el, groupHero, pending, d) {
       hero.after(chip);
     }
   });
+}
+
+/* ------------------------------------------------- gráfico da nota (SVG) */
+const RESULT_LABEL = { win: "Vitória", loss: "Derrota", draw: "Empate", start: "Início" };
+const fmtShort = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+
+// linha da nota depois de cada partida; ponto verde = vitória, vermelho = derrota
+function ratingChart(history) {
+  const pts = [{ result: "start", rating: 50, date: "" }, ...history]; // todo mundo começa em 50
+  const W = 440, H = 176, L = 34, R = 14, T = 14, B = 26;
+  const vals = pts.map((p) => p.rating);
+  let lo = Math.max(0, Math.floor((Math.min(...vals, 50) - 6) / 10) * 10);
+  let hi = Math.min(100, Math.ceil((Math.max(...vals, 50) + 6) / 10) * 10);
+  if (hi - lo < 20) { lo = Math.max(0, lo - 10); hi = Math.min(100, hi + 10); }
+  const x = (i) => L + (pts.length === 1 ? 0 : (i / (pts.length - 1)) * (W - L - R));
+  const y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+  const ticks = [...new Set([lo, 50, hi])];
+  const line = pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(p.rating).toFixed(1)}`).join(" ");
+  const dotColor = { win: "var(--good)", loss: "var(--bad)", draw: "var(--muted)", start: "var(--panel)" };
+  const first = history[0], last = history[history.length - 1];
+  const delta = last.rating - 50;
+  const readout = (i) => {
+    const p = pts[i];
+    if (p.result === "start") return `Início · todo mundo começa com nota <b>50.0</b>`;
+    const kd = p.deaths ? (p.kills / p.deaths).toFixed(2) : p.kills;
+    return `${fmtShort(p.date)} · ${esc(p.map)} · <b class="${p.result === "win" ? "good" : p.result === "loss" ? "bad" : ""}">${RESULT_LABEL[p.result]}</b> · K/D ${kd} · nota <b>${fmtNum(p.rating, 1)}</b>`;
+  };
+  const svg = `
+    <svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Evolução da nota: de 50 para ${fmtNum(last.rating, 1)} em ${history.length} partida${history.length === 1 ? "" : "s"}">
+      ${ticks.map((t) => `<line class="chart-grid ${t === 50 ? "mid" : ""}" x1="${L}" x2="${W - R}" y1="${y(t).toFixed(1)}" y2="${y(t).toFixed(1)}"/>
+        <text class="chart-tick" x="${L - 8}" y="${(y(t) + 3.5).toFixed(1)}" text-anchor="end">${t}</text>`).join("")}
+      <path class="chart-line" pathLength="1" d="${line}"/>
+      ${pts.map((p, i) => `<circle class="chart-dot ${p.result}" data-i="${i}" cx="${x(i).toFixed(1)}" cy="${y(p.rating).toFixed(1)}" r="${p.result === "start" ? 3.5 : 4.5}" style="fill:${dotColor[p.result]}"><title>${RESULT_LABEL[p.result]} · nota ${fmtNum(p.rating, 1)}</title></circle>`).join("")}
+      ${first ? `<text class="chart-tick" x="${L}" y="${H - 6}" text-anchor="start">${fmtShort(first.date)}</text>
+      <text class="chart-tick" x="${W - R}" y="${H - 6}" text-anchor="end">${fmtShort(last.date)}</text>` : ""}
+    </svg>
+    <p class="chart-read" id="chart-read">${readout(pts.length - 1)}</p>
+    <p class="chart-sum">50.0 → <b>${fmtNum(last.rating, 1)}</b> <span class="${delta >= 0 ? "good" : "bad"}">(${delta >= 0 ? "+" : ""}${fmtNum(delta, 1)})</span> em ${history.length} partida${history.length === 1 ? "" : "s"}</p>`;
+  return { svg, readout, count: pts.length };
+}
+
+async function loadHistory(pid, root) {
+  const box = $("#chart-box", root);
+  if (!box) return;
+  let history;
+  try { history = await api(`/api/players/${pid}/history` + (state.season ? "?season=" + encodeURIComponent(state.season) : "")); }
+  catch { if (box.isConnected) box.innerHTML = `<p class="pm-note">Não foi possível carregar o histórico agora. Feche e abra a janela de novo.</p>`; return; }
+  if (!box.isConnected) return;
+  if (!history.length) { box.innerHTML = `<p class="pm-note">Sem partidas neste período.</p>`; return; }
+  const chart = ratingChart(history);
+  box.innerHTML = chart.svg;
+  const read = $("#chart-read", box);
+  $$(".chart-dot", box).forEach((dot) => {
+    const show = () => (read.innerHTML = chart.readout(Number(dot.dataset.i)));
+    dot.addEventListener("mouseenter", show);
+    dot.addEventListener("click", show); // toque no celular
+  });
+  box.classList.remove("go");
+  requestAnimationFrame(() => requestAnimationFrame(() => box.classList.add("go")));
 }
 
 function countUp(el, to, ms = 900) {
@@ -431,8 +590,13 @@ function openPlayer(pid) {
 
       <section class="pm-hero" id="pm-hero">${heroHTML(groupHero)}</section>
 
-      ${played ? "" : `<p class="pm-note">Ainda sem partidas neste período. A nota começa em 50.</p>`}
-      ${chips ? `<div class="chips">${chips}</div>` : ""}
+      ${played ? "" : `<p class="pm-note" id="pm-empty">Ainda sem partidas neste período. A nota começa em 50.</p>`}
+      ${chips ? `<div class="chips" id="pm-gchips">${chips}</div>` : ""}
+
+      ${played ? `<section class="pm-section" id="pm-chart">
+        <h4>Evolução da nota</h4>
+        <div class="chart-box" id="chart-box"><p class="pm-note">Carregando…</p></div>
+      </section>` : ""}
 
       ${played ? `<section class="pm-section" id="pm-group">
         <h4>Nas partidas do grupo</h4>
@@ -462,6 +626,7 @@ function openPlayer(pid) {
     el.classList.add("in");
     countUp($("#ring-value", el), rating);
   }));
+  if (played) loadHistory(pid, el);
   if (ltOn && d && d.status === "ok") {
     const pending = loadLeetifyMatches(pid, el);
     wireModeSwitch(el, groupHero, pending, d);
@@ -522,8 +687,9 @@ async function viewPlayers() {
             <td class="left nick">${esc(p.nickname)}</td>
             <td>${p.matches}</td>
             <td><span class="rating ${ratingClass(p.rating)}">${fmtNum(p.rating, 1)}</span></td>
-            <td class="left"><button class="btn small" data-steam="${p.id}" data-value="${esc(p.steam_id || "")}">${p.steam_id ? esc(p.steam_id) : "Adicionar"}</button></td>
-            <td><button class="btn danger small" data-del="${p.id}" data-nick="${esc(p.nickname)}">Remover</button></td>
+            <td class="left">${p.steam_id ? esc(p.steam_id) : '<span class="muted">não cadastrado</span>'}</td>
+            <td class="row-actions"><button class="btn small" data-edit-player="${p.id}">Editar</button>
+              <button class="btn danger small" data-del="${p.id}" data-nick="${esc(p.nickname)}">Remover</button></td>
           </tr>`).join("")}
         </tbody></table>` : `<div class="empty"><strong>Sem jogadores</strong>Adicione pelo menos 2 para registrar uma partida.</div>`}
     </div>`;
@@ -538,21 +704,17 @@ async function viewPlayers() {
     } catch (err) { toast(err.message, true); }
   });
 
-  $$("[data-steam]").forEach((btn) =>
+  $$("[data-edit-player]").forEach((btn) =>
     btn.addEventListener("click", async () => {
-      const value = prompt("SteamID64 deste jogador (17 números, começa com 7656).\nDeixe vazio para remover.", btn.dataset.value);
-      if (value === null) return;
-      try {
-        await api(`/api/players/${btn.dataset.steam}`, { method: "PUT", body: { steam_id: value } });
-        toast("SteamID salvo.");
-        viewPlayers();
-      } catch (err) { toast(err.message, true); }
+      const p = state.players.find((x) => String(x.id) === btn.dataset.editPlayer);
+      if (p && (await playerDialog(p))) { toast("Jogador atualizado."); viewPlayers(); }
     })
   );
 
   $$("[data-del]").forEach((btn) =>
     btn.addEventListener("click", async () => {
-      if (!confirm(`Remover ${btn.dataset.nick}?`)) return;
+      const ok = await confirmDialog({ title: `Remover ${btn.dataset.nick}?`, message: "O jogador sai do grupo. Isso não pode ser desfeito.", ok: "Remover", danger: true });
+      if (!ok) return;
       try {
         await api(`/api/players/${btn.dataset.del}`, { method: "DELETE" });
         toast("Jogador removido.");
@@ -579,7 +741,8 @@ function matchCard(m, i = 0) {
         <span class="score"><span class="a">${m.score_a}</span><span class="sep">x</span><span class="b">${m.score_b}</span></span>
         ${aWins ? '<span class="winner-tag">Vitória do Time A</span>' : bWins ? '<span class="winner-tag">Vitória do Time B</span>' : '<span class="muted">Empate</span>'}
         <span class="date muted">${fmtDate(m.played_at)}</span>
-        <button class="btn danger small" data-del-match="${m.id}">Apagar</button>
+        <span class="match-actions"><button class="btn small" data-edit-match="${m.id}">Editar</button>
+        <button class="btn danger small" data-del-match="${m.id}">Apagar</button></span>
       </div>
       <div class="match-teams">
         <div><div class="team-title a">Time A</div>${team("A")}</div>
@@ -590,17 +753,20 @@ function matchCard(m, i = 0) {
 
 function matchForm() {
   const d = state.draft || {};
-  const teamOf = (id) => (d.A?.includes(id) ? "A" : d.B?.includes(id) ? "B" : "");
+  const e = d.edit || null; // partida que está sendo editada (ou null ao registrar uma nova)
+  const mine = e ? Object.fromEntries(e.players.map((p) => [p.player_id, p])) : {};
+  const teamOf = (id) => (e ? mine[id]?.team || "" : d.A?.includes(id) ? "A" : d.B?.includes(id) ? "B" : "");
+  const stat = (id, f) => (mine[id] ? mine[id][f] : 0);
   return `
-    <form id="match-form" class="card">
-      <h3 style="margin-bottom:14px">Registrar partida</h3>
+    <form id="match-form" class="card ${e ? "editing" : ""}" data-edit="${e ? e.id : ""}">
+      <h3 style="margin-bottom:14px">${e ? "Editar partida" : "Registrar partida"}</h3>
       <div class="form-grid">
         <label>Mapa
-          <select name="map">${state.maps.map((m) => `<option ${m === d.map ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>
+          <select name="map">${state.maps.map((m) => `<option ${m === (e ? e.map : d.map) ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>
         </label>
-        <label>Rounds do Time A <input name="score_a" type="number" min="0" max="99" value="13" required></label>
-        <label>Rounds do Time B <input name="score_b" type="number" min="0" max="99" value="0" required></label>
-        <label>Data <input name="date" type="date" value="${today()}" max="${today()}" required></label>
+        <label>Rounds do Time A <input name="score_a" type="number" min="0" max="99" value="${e ? e.score_a : 13}" required></label>
+        <label>Rounds do Time B <input name="score_b" type="number" min="0" max="99" value="${e ? e.score_b : 0}" required></label>
+        <label>Data <input name="date" type="date" value="${e ? e.played_at.slice(0, 10) : today()}" max="${today()}" required></label>
       </div>
       <div class="mf-head">
         <h4>Jogadores</h4>
@@ -617,14 +783,14 @@ function matchForm() {
               <button type="button" class="seg-b ${t === "B" ? "on" : ""}" data-t="B">Time B</button>
               <button type="button" class="seg-x ${t === "" ? "on" : ""}" data-t="">Fora</button>
             </div>
-            <label class="pstat"><span>Kills</span><input class="stat" data-f="kills" type="number" min="0" max="200" value="0" ${t ? "" : "disabled"}></label>
-            <label class="pstat"><span>Mortes</span><input class="stat" data-f="deaths" type="number" min="0" max="200" value="0" ${t ? "" : "disabled"}></label>
-            <label class="pstat"><span>Assist.</span><input class="stat" data-f="assists" type="number" min="0" max="200" value="0" ${t ? "" : "disabled"}></label>
+            <label class="pstat"><span>Kills</span><input class="stat" data-f="kills" type="number" min="0" max="200" value="${stat(p.id, "kills")}" ${t ? "" : "disabled"}></label>
+            <label class="pstat"><span>Mortes</span><input class="stat" data-f="deaths" type="number" min="0" max="200" value="${stat(p.id, "deaths")}" ${t ? "" : "disabled"}></label>
+            <label class="pstat"><span>Assist.</span><input class="stat" data-f="assists" type="number" min="0" max="200" value="${stat(p.id, "assists")}" ${t ? "" : "disabled"}></label>
           </div>`;
         }).join("")}
       </div>
       <div class="form-actions">
-        <button class="btn primary" type="submit">Salvar partida</button>
+        <button class="btn primary" type="submit">${e ? "Salvar alterações" : "Salvar partida"}</button>
         <button class="btn ghost" type="button" id="cancel-match">Cancelar</button>
       </div>
     </form>`;
@@ -659,15 +825,27 @@ async function viewMatches() {
     ${matches.length ? matches.map(matchCard).join("") : `<div class="card empty"><strong>Nenhuma partida encontrada</strong>Registre a primeira partida do grupo.</div>`}`;
 
   $("#new-match").addEventListener("click", () => {
+    if (state.draft?.edit) state.draft = null; // "nova" não herda uma edição aberta
     $("#form-slot").innerHTML = matchForm();
     bindMatchForm();
     $("#match-form").scrollIntoView({ behavior: "smooth", block: "start" });
   });
   $("#f-map").addEventListener("change", (e) => { state.filters.map = e.target.value; viewMatches(); });
   $("#f-player").addEventListener("change", (e) => { state.filters.player_id = e.target.value; viewMatches(); });
+  $$("[data-edit-match]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const m = matches.find((x) => String(x.id) === btn.dataset.editMatch);
+      if (!m) return;
+      state.draft = { edit: m };
+      $("#form-slot").innerHTML = matchForm();
+      bindMatchForm();
+      $("#match-form").scrollIntoView({ behavior: "smooth", block: "start" });
+    })
+  );
   $$("[data-del-match]").forEach((btn) =>
     btn.addEventListener("click", async () => {
-      if (!confirm("Apagar esta partida? O ranking será recalculado.")) return;
+      const ok = await confirmDialog({ title: "Apagar esta partida?", message: "O ranking será recalculado sem ela. Isso não pode ser desfeito.", ok: "Apagar", danger: true });
+      if (!ok) return;
       try {
         await api(`/api/matches/${btn.dataset.delMatch}`, { method: "DELETE" });
         toast("Partida apagada.");
@@ -712,13 +890,14 @@ function bindMatchForm() {
         deaths: Number($('[data-f="deaths"]', tr).value),
         assists: Number($('[data-f="assists"]', tr).value),
       }));
+    const editId = form.dataset.edit;
     try {
-      await api("/api/matches", {
-        method: "POST",
+      await api(editId ? `/api/matches/${editId}` : "/api/matches", {
+        method: editId ? "PUT" : "POST",
         body: { map: fd.get("map"), score_a: fd.get("score_a"), score_b: fd.get("score_b"), date: fd.get("date"), players },
       });
       state.draft = null;
-      toast("Partida salva! Ranking atualizado.");
+      toast(editId ? "Partida atualizada! Ranking recalculado." : "Partida salva! Ranking atualizado.");
       viewMatches();
     } catch (err) { toast(err.message, true); }
   });

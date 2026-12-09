@@ -250,9 +250,28 @@ def player_stats(db, user_id, season_id=None):
         params,
     ).fetchall()
 
+    # médias por partida: cada jogo vale o mesmo, não importa quantas kills teve
+    per_match = {}
+    for x in db.execute(
+        f"""
+        SELECT mp.player_id, mp.team, mp.kills, mp.deaths, m.score_a, m.score_b
+        FROM match_players mp JOIN matches m ON m.id = mp.match_id
+        {season_filter}
+        """,
+        [season_id] if season_id is not None else [],
+    ).fetchall():
+        mine, theirs = ((x["score_a"], x["score_b"]) if x["team"] == "A"
+                        else (x["score_b"], x["score_a"]))
+        kd = x["kills"] / x["deaths"] if x["deaths"] else float(x["kills"])
+        win = 1.0 if mine > theirs else 0.0 if mine < theirs else 0.5
+        # nota de UMA partida (0-100): metade resultado, metade K/D, sem o ajuste de confiança
+        per_match.setdefault(x["player_id"], []).append(
+            (kd, 50 * win + 50 * (min(kd, 2.0) / 2.0)))
+
     result = []
     for r in rows:
         n, w, k, d = r["matches"], r["wins"], r["kills"], r["deaths"]
+        pm = per_match.get(r["id"], [])
         result.append(
             {
                 "id": r["id"],
@@ -267,6 +286,8 @@ def player_stats(db, user_id, season_id=None):
                 "deaths": d,
                 "assists": r["assists"],
                 "kd": round(k / d, 2) if d else float(k),
+                "avg_kd": round(sum(m[0] for m in pm) / len(pm), 2) if pm else 0.0,
+                "avg_note": round(sum(m[1] for m in pm) / len(pm), 1) if pm else 0.0,
                 "rating": rating(n, w, k, d),
             }
         )
@@ -538,8 +559,7 @@ def leetify():
 
 LEETIFY_MATCH_URL = "https://api-public.cs-prod.leetify.com/v2/matches/"
 LEETIFY_MAX_MATCHES = 20
-# id da partida -> (validade, lista de stats dos jogadores | None)
-_match_cache = {}
+_match_cache = {}   # id da partida -> (validade, lista de stats dos jogadores | None)
 
 
 def _fetch_leetify_match(match_id):
@@ -578,13 +598,11 @@ def leetify_matches(player_id):
 
     recent = profile.get("recent", [])[:LEETIFY_MAX_MATCHES]
     with ThreadPoolExecutor(max_workers=5) as pool:
-        details = list(
-            pool.map(lambda m: _fetch_leetify_match(m["id"]), recent))
+        details = list(pool.map(lambda m: _fetch_leetify_match(m["id"]), recent))
 
     matches = []
     for m, stats in zip(recent, details):
-        mine = next((s for s in (stats or []) if str(
-            s.get("steam64_id")) == steam_id), None)
+        mine = next((s for s in (stats or []) if str(s.get("steam64_id")) == steam_id), None)
         matches.append({
             "map": m["map"], "date": m["date"], "outcome": m["outcome"], "score": m["score"],
             "rating": (mine or {}).get("leetify_rating", m["rating"]),
@@ -608,8 +626,7 @@ def leetify_matches(player_id):
     deaths = sum(x["deaths"] or 0 for x in with_kills)
     # nota do Leetify: mesma fórmula do ranking (50% vitórias + 50% K/D), com os dados do Leetify
     note = rating(len(matches), wins, kills, deaths) if with_kills else None
-    # Leetify Rating geral do perfil (fração: 0.0322 = +3.22 no site)
-    lr = profile.get("leetify")
+    lr = profile.get("leetify")  # Leetify Rating geral do perfil (fração: 0.0322 = +3.22 no site)
     if lr is not None and abs(lr) <= 1.5:
         lr = lr * 100
     return jsonify({

@@ -559,3 +559,6 @@ tbody tr { transition: background-color .18s; }
 .mode-switch button[data-mode=leetify].on { background: #ff4f8b; color: #fff; }
 .pm-hero.loading { opacity: .45; transition: opacity .2s; }
 .pm-hero .ring-fill { transition: stroke-dashoffset 1s cubic-bezier(.22, 1, .36, 1); }
+
+.pm-section.is-off { display: none; }
+.meters.group .meter-track i { background: linear-gradient(90deg, var(--accent), #ffd68a); }

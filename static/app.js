@@ -330,6 +330,8 @@ function wireModeSwitch(el, groupHero, pending, d) {
     mode = b.dataset.mode;
     $$("button", sw).forEach((x) => { const on = x === b; x.classList.toggle("on", on); x.setAttribute("aria-selected", on); });
     document.querySelectorAll("#pm-lt-chip").forEach((c) => c.remove());
+    $("#pm-group", el)?.classList.toggle("is-off", mode !== "group");
+    $("#pm-lt", el)?.classList.toggle("is-off", mode !== "leetify");
     if (mode === "group") return show(groupHero);
     hero.classList.add("loading");
     const r = await pending;
@@ -396,6 +398,8 @@ function openPlayer(pid) {
   const rating = Math.max(0, Math.min(100, Number(p.rating)));
   const ringClass = rating >= 55 ? "good" : rating >= 45 ? "mid" : "low";
   const played = p.matches > 0;
+  const maxKills = Math.max(0, ...(state.ranking || []).map((r) => r.kills));
+  const hasLt = !!(ltOn && d && d.status === "ok");
   const groupHero = { note: p.rating, wins: p.wins, losses: p.losses, winrate: p.winrate, kd: p.kd, assists: p.assists, played };
   const initial = Array.from(p.nickname)[0].toUpperCase();
   const medal = played && p.position <= 3 ? " p" + p.position : "";
@@ -430,7 +434,17 @@ function openPlayer(pid) {
       ${played ? "" : `<p class="pm-note">Ainda sem partidas neste período. A nota começa em 50.</p>`}
       ${chips ? `<div class="chips">${chips}</div>` : ""}
 
-      ${ltOn ? `<section class="pm-section">
+      ${played ? `<section class="pm-section" id="pm-group">
+        <h4>Nas partidas do grupo</h4>
+        <div class="meters own group">
+          ${meter("K/D médio por partida", p.avg_kd, fmtNum(p.avg_kd), (p.avg_kd / 2) * 100)}
+          ${meter("Nota média por partida", p.avg_note, fmtNum(p.avg_note, 1))}
+          ${meter("Kills totais", p.kills, p.kills, maxKills ? (p.kills / maxKills) * 100 : 0)}
+        </div>
+        <p class="pm-foot">Média de ${p.matches} ${p.matches === 1 ? "partida registrada" : "partidas registradas"} · barra de kills comparada ao líder do grupo</p>
+      </section>` : ""}
+
+      ${ltOn ? `<section class="pm-section ${hasLt ? "is-off" : ""}" id="pm-lt">
         <h4><span class="lt-dot"></span>Leetify</h4>
         ${leetifyBlock(d)}
       </section>` : ""}

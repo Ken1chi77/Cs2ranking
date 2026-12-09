@@ -159,7 +159,7 @@ async function viewRanking() {
         <thead><tr>
           <th>#</th><th class="left">Jogador</th><th>Nota</th><th>Partidas</th><th>V</th><th>D</th>
           <th>Vitórias %</th><th>K/D</th><th>Kills</th><th>Mortes</th><th>Assist.</th>
-          <th>Sequência</th><th>Melhor mapa</th><th class="lt-col hidden">Leetify</th>
+          <th>Sequência</th><th>Melhor mapa</th><th class="lt-col hidden" title="Leetify Rating · Premier">Leetify</th>
         </tr></thead><tbody>
         ${rows.map((p, i) => `
           <tr class="rk-row ${p.position <= 3 && p.matches ? "top" + p.position : ""}" style="--i:${i}">
@@ -239,7 +239,9 @@ async function loadLeetify() {
     if (!d) { td.innerHTML = '<span class="muted" title="Cadastre o SteamID64 na aba Jogadores">sem Steam ID</span>'; return; }
     if (d.status === "not_found") { td.innerHTML = '<span class="muted" title="Perfil sem dados no Leetify">sem dados</span>'; return; }
     if (d.status !== "ok") { td.innerHTML = '<span class="muted">indisponível</span>'; return; }
-    td.innerHTML = `Aim <b>${ltNum(d.aim)}</b>`;
+    const lr = d.leetify == null ? null : (Math.abs(d.leetify) <= 1.5 ? d.leetify * 100 : d.leetify);
+    td.innerHTML = lr == null ? `<span class="muted">–</span>`
+      : `<b class="${lr >= 0 ? "good" : "bad"}">${lr > 0 ? "+" : ""}${lr.toFixed(2)}</b>${d.premier != null ? ` <span class="muted">· ${Number(d.premier).toLocaleString("en-US")}</span>` : ""}`;
   });
 }
 
@@ -292,10 +294,10 @@ async function loadLeetifyMatches(pid, root) {
   if (!box) return;
   let r;
   try { r = await api(`/api/leetify/${pid}/matches`); } catch { r = null; }
-  if (!box.isConnected) return; // a janela foi fechada ou trocada
+  if (!box.isConnected) return r; // a janela foi fechada ou trocada
   if (!r || r.status !== "ok" || !r.n) {
     box.innerHTML = `<p class="pm-note">Não foi possível carregar as partidas deste jogador agora.</p>`;
-    return;
+    return r;
   }
   const sign = (v) => (v > 0 ? "+" : "") + fmtNum(v, 2);
   const pct = (v, lo, hi) => Math.max(0, Math.min(100, ((v - lo) / (hi - lo)) * 100));
@@ -308,6 +310,43 @@ async function loadLeetifyMatches(pid, root) {
   ].join("");
   box.classList.add("pend"); // barras começam vazias e enchem no frame seguinte
   requestAnimationFrame(() => requestAnimationFrame(() => box.classList.remove("pend")));
+  return r;
+}
+
+// alterna o topo da janela entre "Nosso grupo" e "Leetify"
+function wireModeSwitch(el, groupHero, pending, d) {
+  const sw = $(".mode-switch", el), hero = $("#pm-hero", el);
+  if (!sw) return;
+  let mode = "group";
+  const show = (h) => {
+    hero.innerHTML = heroHTML(h);
+    const v = $("#ring-value", hero);
+    requestAnimationFrame(() => requestAnimationFrame(() => { hero.classList.add("go"); countUp(v, Number(v.dataset.to)); }));
+    hero.classList.remove("go");
+  };
+  sw.addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-mode]");
+    if (!b || b.dataset.mode === mode) return;
+    mode = b.dataset.mode;
+    $$("button", sw).forEach((x) => { const on = x === b; x.classList.toggle("on", on); x.setAttribute("aria-selected", on); });
+    document.querySelectorAll("#pm-lt-chip").forEach((c) => c.remove());
+    if (mode === "group") return show(groupHero);
+    hero.classList.add("loading");
+    const r = await pending;
+    hero.classList.remove("loading");
+    if (mode !== "leetify" || !el.isConnected) return;
+    if (!r || r.status !== "ok" || r.note == null) {
+      hero.innerHTML = `<p class="pm-note" style="grid-column:1/-1">O Leetify não devolveu partidas com kills e mortes para este jogador agora.</p>`;
+      return;
+    }
+    show({ note: r.note, wins: r.wins, losses: r.losses, winrate: r.winrate, kd: r.kd, assists: r.assists, played: r.n > 0 });
+    if (r.leetify_rating != null) {
+      const chip = document.createElement("div");
+      chip.className = "chips"; chip.id = "pm-lt-chip";
+      chip.innerHTML = `<span class="chip"><i style="background:#ff4f8b"></i>Leetify Rating <b>${r.leetify_rating > 0 ? "+" : ""}${fmtNum(r.leetify_rating, 2)}</b> · últimas ${r.n} partidas</span>`;
+      hero.after(chip);
+    }
+  });
 }
 
 function countUp(el, to, ms = 900) {
@@ -319,6 +358,26 @@ function countUp(el, to, ms = 900) {
     if (k < 1 && el.isConnected) requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
+}
+
+// conteúdo do topo da janela (anel + quadrinhos); o mesmo layout serve para "grupo" e "Leetify"
+function heroHTML(h) {
+  const rating = Math.max(0, Math.min(100, Number(h.note)));
+  const ringClass = rating >= 55 ? "good" : rating >= 45 ? "mid" : "low";
+  return `
+    <div class="ring ${ringClass}" role="img" aria-label="Nota ${fmtNum(rating, 1)} de 100">
+      <svg viewBox="0 0 120 120" aria-hidden="true">
+        <circle class="ring-track" cx="60" cy="60" r="52"/>
+        <circle class="ring-fill" cx="60" cy="60" r="52" style="--off:${(RING_LENGTH * (1 - rating / 100)).toFixed(2)}"/>
+      </svg>
+      <div class="ring-num"><b id="ring-value" data-to="${rating}">0.0</b><span>Nota</span></div>
+    </div>
+    <div class="tiles">
+      ${tile("V / D", `<span class="good">${h.wins}</span> / <span class="bad">${h.losses}</span>`)}
+      ${tile("Vitórias", h.played ? fmtNum(h.winrate, 0) + "%" : "–")}
+      ${tile("K/D", h.kd != null && h.played ? fmtNum(h.kd) : "–", h.kd != null && h.played ? (h.kd >= 1 ? "good" : "bad") : "")}
+      ${tile("Assistências", h.assists != null && h.played ? h.assists : "–")}
+    </div>`;
 }
 
 let lastFocus = null;
@@ -337,6 +396,7 @@ function openPlayer(pid) {
   const rating = Math.max(0, Math.min(100, Number(p.rating)));
   const ringClass = rating >= 55 ? "good" : rating >= 45 ? "mid" : "low";
   const played = p.matches > 0;
+  const groupHero = { note: p.rating, wins: p.wins, losses: p.losses, winrate: p.winrate, kd: p.kd, assists: p.assists, played };
   const initial = Array.from(p.nickname)[0].toUpperCase();
   const medal = played && p.position <= 3 ? " p" + p.position : "";
 
@@ -360,21 +420,12 @@ function openPlayer(pid) {
         </div>
       </header>
 
-      <section class="pm-hero">
-        <div class="ring ${ringClass}" role="img" aria-label="Nota ${fmtNum(rating, 1)} de 100">
-          <svg viewBox="0 0 120 120" aria-hidden="true">
-            <circle class="ring-track" cx="60" cy="60" r="52"/>
-            <circle class="ring-fill" cx="60" cy="60" r="52" style="--off:${(RING_LENGTH * (1 - rating / 100)).toFixed(2)}"/>
-          </svg>
-          <div class="ring-num"><b id="ring-value">0.0</b><span>Nota</span></div>
-        </div>
-        <div class="tiles">
-          ${tile("V / D", `<span class="good">${p.wins}</span> / <span class="bad">${p.losses}</span>`)}
-          ${tile("Vitórias", played ? fmtNum(p.winrate, 0) + "%" : "–")}
-          ${tile("K/D", played ? fmtNum(p.kd) : "–", played ? (p.kd >= 1 ? "good" : "bad") : "")}
-          ${tile("Assistências", played ? p.assists : "–")}
-        </div>
-      </section>
+      ${ltOn && d && d.status === "ok" ? `<div class="mode-switch" role="tablist" aria-label="Fonte dos dados">
+        <button type="button" role="tab" class="on" data-mode="group" aria-selected="true">Nosso grupo</button>
+        <button type="button" role="tab" data-mode="leetify" aria-selected="false">Leetify</button>
+      </div>` : ""}
+
+      <section class="pm-hero" id="pm-hero">${heroHTML(groupHero)}</section>
 
       ${played ? "" : `<p class="pm-note">Ainda sem partidas neste período. A nota começa em 50.</p>`}
       ${chips ? `<div class="chips">${chips}</div>` : ""}
@@ -397,7 +448,10 @@ function openPlayer(pid) {
     el.classList.add("in");
     countUp($("#ring-value", el), rating);
   }));
-  if (ltOn && d && d.status === "ok") loadLeetifyMatches(pid, el);
+  if (ltOn && d && d.status === "ok") {
+    const pending = loadLeetifyMatches(pid, el);
+    wireModeSwitch(el, groupHero, pending, d);
+  }
   $("#modal-close", el).focus({ preventScroll: true });
 }
 

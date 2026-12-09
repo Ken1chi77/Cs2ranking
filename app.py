@@ -591,6 +591,7 @@ def leetify_matches(player_id):
             "kills": mine.get("total_kills") if mine else None,
             "deaths": mine.get("total_deaths") if mine else None,
             "kd": mine.get("kd_ratio") if mine else None,
+            "assists": mine.get("total_assists") if mine else None,
         })
 
     def mean(key):
@@ -601,10 +602,26 @@ def leetify_matches(player_id):
     # o Leetify devolve o rating da partida como fração (0.0788); no site aparece como +7.88
     scale = 100 if ratings and all(abs(r) <= 1.5 for r in ratings) else 1
     with_kills = [x for x in matches if x["kills"] is not None]
+    wins = sum(1 for x in matches if x["outcome"] == "win")
+    losses = sum(1 for x in matches if x["outcome"] == "loss")
+    kills = sum(x["kills"] for x in with_kills)
+    deaths = sum(x["deaths"] or 0 for x in with_kills)
+    # nota do Leetify: mesma fórmula do ranking (50% vitórias + 50% K/D), com os dados do Leetify
+    note = rating(len(matches), wins, kills, deaths) if with_kills else None
+    # Leetify Rating geral do perfil (fração: 0.0322 = +3.22 no site)
+    lr = profile.get("leetify")
+    if lr is not None and abs(lr) <= 1.5:
+        lr = lr * 100
     return jsonify({
         "status": "ok",
         "n": len(matches),
         "n_stats": len(with_kills),
+        "wins": wins, "losses": losses, "draws": len(matches) - wins - losses,
+        "winrate": round(100 * wins / len(matches), 1) if matches else 0.0,
+        "assists": sum(x["assists"] or 0 for x in with_kills) if with_kills else None,
+        "kd": round(kills / deaths, 2) if with_kills and deaths else None,
+        "note": note,
+        "leetify_rating": round(lr, 2) if lr is not None else None,
         "avg_kd": round(mean("kd"), 2) if with_kills else None,
         "total_kills": sum(x["kills"] for x in with_kills) if with_kills else None,
         "avg_rating": round(mean("rating") * scale, 2) if ratings else None,

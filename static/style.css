@@ -550,3 +550,12 @@ tbody tr { transition: background-color .18s; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
 }
+
+/* alternância Nosso grupo / Leetify */
+.mode-switch { display: inline-flex; gap: 4px; padding: 4px; margin: 0 0 16px; border: 1px solid var(--line); border-radius: 999px; background: #10151d; }
+.mode-switch button { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; padding: 6px 16px; border-radius: 999px; cursor: pointer; transition: background .25s, color .25s; }
+.mode-switch button:hover { color: var(--text); }
+.mode-switch button.on { background: var(--accent); color: #1a1303; font-weight: 700; }
+.mode-switch button[data-mode=leetify].on { background: #ff4f8b; color: #fff; }
+.pm-hero.loading { opacity: .45; transition: opacity .2s; }
+.pm-hero .ring-fill { transition: stroke-dashoffset 1s cubic-bezier(.22, 1, .36, 1); }

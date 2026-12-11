@@ -189,7 +189,7 @@ $("#logout").addEventListener("click", async () => {
 });
 
 /* ---------------------------------------------------------------- router */
-const views = { ranking: viewRanking, matches: viewMatches, teams: viewTeams, veto: viewVeto, players: viewPlayers };
+const views = { ranking: viewRanking, matches: viewMatches, teams: viewTeams, veto: viewVeto, players: viewPlayers, leetify: viewLeetify };
 
 let enterToken = 0;
 function route() {
@@ -662,6 +662,119 @@ function closePlayer(instant = false) {
   setTimeout(() => removeModal(m, true), 220);
 }
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePlayer(); });
+
+/* ------------------------------------------------- aba Leetify (como conectar) */
+// tira o SteamID64 de um link do tipo steamcommunity.com/profiles/7656...
+const steamIdFromLink = (s) => (String(s).match(/7656\d{13}/) || [null])[0];
+
+async function viewLeetify() {
+  const [players, lt] = await Promise.all([loadPlayers(), api("/api/leetify")]);
+  const enabled = !!lt.enabled;
+
+  const badge = (p) => {
+    if (!enabled) return ["wait", "Aguardando a chave", "O servidor ainda não tem a LEETIFY_KEY."];
+    if (!p.steam_id) return ["warn", "Sem SteamID", "Cadastre o SteamID64 deste jogador."];
+    const d = lt.players[p.id];
+    if (!d) return ["warn", "Sem SteamID", "Cadastre o SteamID64 deste jogador."];
+    if (d.status === "ok") return ["ok", "Conectado", "Dados do Leetify chegando normalmente."];
+    return ["bad", LT_SHORT[d.status] || LT_SHORT.error, ltMsg(d.status)];
+  };
+  const connected = enabled ? players.filter((p) => p.steam_id && lt.players[p.id]?.status === "ok").length : 0;
+
+  view().innerHTML = `
+    <div class="page-head"><div>
+      <h2>Leetify</h2>
+      <p class="muted">Como trazer os dados reais de cada jogador para dentro do sistema, sem digitar nada.</p>
+    </div></div>
+
+    <div class="card lt-intro">
+      <h3>O que é e o que o sistema faz com ele</h3>
+      <p>O <a href="https://leetify.com" target="_blank" rel="noopener">Leetify</a> é uma plataforma que analisa as partidas de CS2 de cada jogador.
+      O CS2 Ranking consulta a <b>API pública</b> deles e mostra, na ficha de cada jogador, o <b>Premier</b>, o <b>Leetify Rating</b> e o
+      <b>K/D, as kills e o rating médio das últimas 20 partidas</b>. Assim você compara os números do grupo com os do jogo de verdade.</p>
+      <p class="muted">Não existe login "ligando" as duas contas: o sistema só precisa do <b>SteamID64</b> de cada jogador para buscar os dados públicos dele.</p>
+    </div>
+
+    ${enabled ? "" : `<div class="card lt-warn">
+      <h3>A integração ainda está desligada</h3>
+      <p>Falta a chave de API do Leetify. Quem administra o sistema precisa fazer uma vez:</p>
+      <ol class="lt-mini">
+        <li>Criar uma chave em <a href="https://leetify.com" target="_blank" rel="noopener">leetify.com</a> (Public API Access).</li>
+        <li>Criar um arquivo chamado <code>.env</code> na pasta do projeto com a linha <code>LEETIFY_KEY=sua_chave</code>.</li>
+        <li>Reiniciar o servidor.</li>
+      </ol></div>`}
+
+    <h3 class="lt-h">Passo a passo para cada jogador</h3>
+    <ol class="lt-steps">
+      <li><span class="n">1</span><div><b>Entrar no Leetify com a Steam</b>
+        <p>Acesse <a href="https://leetify.com" target="_blank" rel="noopener">leetify.com</a> e clique em entrar com a Steam. O perfil precisa estar <b>público</b> e já ter partidas processadas (o Leetify demora um pouco depois de jogar).</p></div></li>
+      <li><span class="n">2</span><div><b>Descobrir o SteamID64</b>
+        <p>São 17 números que começam com <code>7656</code>. Cole abaixo o link do perfil da Steam e o sistema extrai o número para você.</p>
+        <div class="lt-finder">
+          <input id="steam-link" placeholder="https://steamcommunity.com/profiles/76561198..." aria-label="Link do perfil da Steam" autocomplete="off">
+          <div id="steam-result" class="lt-result muted" aria-live="polite">Cole o link para ver o SteamID64.</div>
+        </div>
+        <p class="muted">Se o link tiver um apelido (<code>/id/nome</code>), abra o perfil, copie o número que aparece em um site como <a href="https://steamid.io" target="_blank" rel="noopener">steamid.io</a> e use o campo "steamID64".</p></div></li>
+      <li><span class="n">3</span><div><b>Cadastrar na aba Jogadores</b>
+        <p>Use o botão <b>Editar</b> do jogador (ou a tabela abaixo) e cole o SteamID64.</p></div></li>
+      <li><span class="n">4</span><div><b>Ver os dados</b>
+        <p>No <a href="#ranking">Ranking</a>, clique no nome do jogador e abra a aba <b>Leetify</b> da ficha dele.</p></div></li>
+    </ol>
+
+    <div class="lt-status-head">
+      <h3 class="lt-h">Status do grupo</h3>
+      <span class="muted">${enabled ? `${connected} de ${players.length} conectados` : "integração desligada"}</span>
+    </div>
+    <div class="card table-wrap" style="padding:8px 12px">
+      ${players.length ? `<table>
+        <thead><tr><th class="left">Jogador</th><th class="left">SteamID64</th><th class="left">Situação</th><th></th></tr></thead><tbody>
+        ${players.map((p) => {
+          const [kind, label, hint] = badge(p);
+          const d = enabled ? lt.players[p.id] : null;
+          return `<tr>
+            <td class="left nick">${esc(p.nickname)}</td>
+            <td class="left">${p.steam_id ? esc(p.steam_id) : '<span class="muted">não cadastrado</span>'}</td>
+            <td class="left"><span class="status ${kind}" title="${esc(hint)}">${esc(label)}</span></td>
+            <td class="row-actions">
+              ${d && d.status === "ok" ? `<a class="btn small" href="${esc(d.url)}" target="_blank" rel="noopener">Ver no Leetify</a>` : ""}
+              <button class="btn small" data-lt-edit="${p.id}">${p.steam_id ? "Editar" : "Cadastrar SteamID"}</button>
+            </td></tr>`;
+        }).join("")}
+        </tbody></table>` : `<div class="empty"><strong>Sem jogadores</strong>Cadastre os amigos na aba Jogadores.</div>`}
+    </div>
+
+    <div class="card lt-rules">
+      <h3>Como os dados são tratados</h3>
+      <ul>
+        <li>Os dados são buscados na hora e ficam <b>só na memória do servidor por até 8 horas</b>. Nada do Leetify é salvo no banco de dados (regra deles).</li>
+        <li>As notas e o ranking do grupo continuam vindo <b>somente das partidas registradas aqui</b>. O Leetify é uma segunda visão, na aba própria da ficha do jogador.</li>
+        <li>Se algo falhar (chave inválida, perfil privado, limite de consultas), o sistema explica o motivo na ficha do jogador.</li>
+      </ul>
+      <p class="lt-credit"><a href="https://leetify.com" target="_blank" rel="noopener">Data Provided by Leetify</a></p>
+    </div>`;
+
+  // extrai o SteamID64 enquanto a pessoa cola o link
+  const input = $("#steam-link"), out = $("#steam-result");
+  input.addEventListener("input", () => {
+    const v = input.value.trim();
+    const id = steamIdFromLink(v);
+    if (!v) { out.className = "lt-result muted"; out.textContent = "Cole o link para ver o SteamID64."; return; }
+    if (!id) { out.className = "lt-result warn"; out.textContent = /\/id\//.test(v) ? "Esse link usa apelido: veja o número no steamid.io (campo steamID64)." : "Não encontrei um SteamID64 nesse link."; return; }
+    out.className = "lt-result ok";
+    out.innerHTML = `SteamID64: <b>${id}</b> <button type="button" class="btn small" id="copy-steam">Copiar</button>`;
+    $("#copy-steam", out).addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(id); toast("SteamID64 copiado!"); }
+      catch { toast("Não consegui copiar; selecione o número e copie.", true); }
+    });
+  });
+
+  $$("[data-lt-edit]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const p = players.find((x) => String(x.id) === btn.dataset.ltEdit);
+      if (p && (await playerDialog(p))) { toast("Jogador atualizado."); viewLeetify(); }
+    })
+  );
+}
 
 /* ------------------------------------------------------------- jogadores */
 async function viewPlayers() {
